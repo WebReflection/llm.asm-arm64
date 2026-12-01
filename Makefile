@@ -397,13 +397,25 @@ A64_AS      := $(A64_PREFIX)as
 A64_LD      := $(A64_PREFIX)ld
 A64_OBJCOPY := $(A64_PREFIX)objcopy
 A64_MARCH   ?= -march=armv8.2-a+dotprod+lse
+# A64_PORTABLE=1: ARMv8.0-A build (no dotprod, no LSE) for Cortex-A72/A53
+# boards such as the Radxa ROCK 4D. The exact kernel still produces the same
+# bytes as x86: Q8DOT is an exact SDOT replacement, and the thread pool uses
+# LL/SC instead of LSE atomics. Q4/Q4_K and the run-time-selected kernels are
+# not available in this build.
+A64_PORTABLE ?= 0
+ifeq ($(A64_PORTABLE),1)
+A64_MARCH    := -march=armv8-a
+A64_PORTABLE_DEFSYM := --defsym A64_PORTABLE=1
+else
+A64_PORTABLE_DEFSYM :=
+endif
 A64_CLANG   ?= clang
 PYTHON      ?= python3
 GO          ?= $(shell command -v go 2>/dev/null || echo /usr/local/go/bin/go)
 DOCKER      ?= docker
 A64_DIR     := aarch64
 A64_BUILD   := $(BUILD)/a64
-A64_ASFLAGS := $(A64_MARCH) -I$(A64_DIR)
+A64_ASFLAGS := $(A64_MARCH) $(A64_PORTABLE_DEFSYM) -I$(A64_DIR)
 A64_LDFLAGS := -static -z noexecstack
 A64_P1_LDFLAGS := -static $(LDFLAGS)
 
@@ -431,6 +443,15 @@ $(A64_BUILD)/%.o: $(A64_DIR)/tests/%.s $(A64_DIR)/constants.inc | $(A64_BUILD)
 # The golden tests (test-kernels-a64, test-e2e-a64) always use the exact kernel.
 A64_EXACT   ?= 0
 Q8_VARIANT  ?= rt
+ifeq ($(A64_PORTABLE),1)
+ifeq ($(Q8_VARIANT),rt)
+$(warning A64_PORTABLE=1: run-time kernel selection needs SDOT; using Q8_VARIANT=15)
+Q8_VARIANT := 15
+endif
+ifneq ($(filter 1 2 15,$(Q8_VARIANT)),$(Q8_VARIANT))
+$(error A64_PORTABLE=1 supports Q8_VARIANT 1, 2 and 15 only: variants 16/19 (Q8_R=4) use v30/v31 as accumulators, which the portable SDOT emulation needs as scratch)
+endif
+endif
 Q8_VARIANTS := 1 2 15 16 19
 A64_MODE    := $(if $(filter 1,$(A64_EXACT)),exact,fast)
 A64_XDIR    := $(A64_BUILD)/exact
@@ -750,6 +771,7 @@ test-math-a64: $(A64_TESTMATH)
 GOLDEN_E2E  ?= $(BUILD)/golden-e2e
 E2E         ?=
 E2E_JOBS    ?=
+E2E_FLAGS   ?=
 ifeq ($(strip $(A64_RUN)),)
 E2E_TIMEOUT ?= 40
 else
@@ -766,7 +788,7 @@ $(GOLDEN_E2E)/MANIFEST.json: $(TARGET) $(SYNTH_PY) $(E2E_PY)
 	rm -rf $(GOLDEN_E2E)
 	$(PYTHON) $(SYNTH_PY) --out $(GOLDEN_E2E)/models
 	$(PYTHON) $(E2E_PY) record --bin $(TARGET) --run "$(X86_RUN)" --golden $(GOLDEN_E2E) \
-		$(if $(E2E_JOBS),-j $(E2E_JOBS))
+		--timeout $(E2E_TIMEOUT) $(if $(E2E_JOBS),-j $(E2E_JOBS))
 
 golden-e2e-x86: $(GOLDEN_E2E)/MANIFEST.json
 
@@ -782,7 +804,7 @@ endif
 
 test-e2e-a64: $(A64_EXACT_TARGET) $(GOLDEN_E2E_DEP)
 	$(PYTHON) $(E2E_PY) compare --bin $(A64_EXACT_TARGET) --run "$(A64_RUN)" --golden $(GOLDEN_E2E) \
-		--filter "$(E2E)" --timeout $(E2E_TIMEOUT) $(if $(E2E_JOBS),-j $(E2E_JOBS))
+		--filter "$(E2E)" --timeout $(E2E_TIMEOUT) $(if $(E2E_JOBS),-j $(E2E_JOBS)) $(E2E_FLAGS)
 
 test-e2e-a64-list:
 	$(PYTHON) $(E2E_PY) list --golden $(GOLDEN_E2E)
@@ -908,7 +930,7 @@ inference-a64-tiny: $(A64_TINY)/asm-llm
 # Whole e2e matrix with the tiny-spin binary (futex path on almost every job).
 test-e2e-a64-tiny: $(A64_TINY)/asm-llm $(GOLDEN_E2E_DEP)
 	$(PYTHON) $(E2E_PY) compare --bin $(A64_TINY)/asm-llm --run "$(A64_RUN)" --golden $(GOLDEN_E2E) \
-		--filter "$(E2E)" --timeout $(E2E_TIMEOUT) $(if $(E2E_JOBS),-j $(E2E_JOBS))
+		--filter "$(E2E)" --timeout $(E2E_TIMEOUT) $(if $(E2E_JOBS),-j $(E2E_JOBS)) $(E2E_FLAGS)
 
 # Pool stress driver (aarch64/tests/tp_stress.s). Parameters:
 #   TP_THREADS  pool size (default 8)        TP_SECONDS  duration (default 10)
